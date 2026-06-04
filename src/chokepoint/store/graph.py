@@ -41,7 +41,18 @@ CREATE TABLE IF NOT EXISTS briefs (
     node_id TEXT PRIMARY KEY,
     data TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS runs (
+    run_id      TEXT NOT NULL,
+    seed        TEXT NOT NULL,
+    phase       INTEGER NOT NULL,
+    completed_at TEXT NOT NULL,
+    brief_path  TEXT,
+    PRIMARY KEY (run_id, phase)
+);
 """
+
+PHASE_NAMES = {1: "expand", 2: "score", 3: "verify", 4: "brief"}
 
 
 class GraphStore:
@@ -113,3 +124,66 @@ class GraphStore:
         scores = self.get_scores()
         ranked = sorted(scores, key=lambda s: s.composite_score, reverse=True)
         return [(s.node_id, s.composite_score) for s in ranked[:n]]
+
+    # ── Run tracking ──────────────────────────────────────────────────────────
+
+    def create_run(self, seed: str) -> str:
+        run_id = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S_%f")
+        # Record existence of the run by inserting a sentinel row at phase 0
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO runs VALUES (?,?,?,?,?)",
+                (run_id, seed, 0, _now(), None),
+            )
+        return run_id
+
+    def mark_phase_complete(self, run_id: str, phase: int, brief_path: str | None = None) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?)",
+                (run_id, self._get_seed(run_id), phase, _now(), brief_path),
+            )
+
+    def is_phase_complete(self, run_id: str, phase: int) -> bool:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM runs WHERE run_id=? AND phase=?", (run_id, phase)
+            ).fetchone()
+        return row is not None
+
+    def get_brief_path(self, run_id: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT brief_path FROM runs WHERE run_id=? AND phase=4", (run_id,)
+            ).fetchone()
+        return row["brief_path"] if row else None
+
+    def list_runs(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT run_id, seed, phase, completed_at FROM runs ORDER BY run_id DESC"
+            ).fetchall()
+        runs: dict[str, dict] = {}
+        for r in rows:
+            rid = r["run_id"]
+            if rid not in runs:
+                runs[rid] = {"run_id": rid, "seed": r["seed"], "phases_done": set()}
+            if r["phase"] > 0:
+                runs[rid]["phases_done"].add(r["phase"])
+        return list(runs.values())
+
+    def get_latest_incomplete_run(self, seed: str | None = None) -> str | None:
+        """Return the most recent run that hasn't completed all 4 phases."""
+        for run in self.list_runs():
+            if seed and run["seed"] != seed:
+                continue
+            if run["phases_done"] != {1, 2, 3, 4}:
+                return run["run_id"]
+        return None
+
+    def _get_seed(self, run_id: str) -> str:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT seed FROM runs WHERE run_id=? LIMIT 1", (run_id,)
+            ).fetchone()
+        return row["seed"] if row else ""

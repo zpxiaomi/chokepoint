@@ -237,3 +237,62 @@ async def test_graph_get_nodes_tool(db):
     text = result["content"][0]["text"]
     data = json.loads(text)
     assert any(n["id"] == "n1" for n in data)
+
+
+# ── Run tracking ──────────────────────────────────────────────────────────────
+
+def test_create_run_returns_id(db):
+    run_id = db.create_run("test seed")
+    assert run_id  # non-empty string
+
+
+def test_phase_not_complete_initially(db):
+    run_id = db.create_run("test seed")
+    for phase in range(1, 5):
+        assert not db.is_phase_complete(run_id, phase)
+
+
+def test_mark_and_check_phases(db):
+    run_id = db.create_run("test seed")
+    db.mark_phase_complete(run_id, 1)
+    db.mark_phase_complete(run_id, 2)
+    assert db.is_phase_complete(run_id, 1)
+    assert db.is_phase_complete(run_id, 2)
+    assert not db.is_phase_complete(run_id, 3)
+    assert not db.is_phase_complete(run_id, 4)
+
+
+def test_mark_phase4_stores_brief_path(db):
+    run_id = db.create_run("test seed")
+    db.mark_phase_complete(run_id, 4, brief_path="/some/path/brief.md")
+    assert db.get_brief_path(run_id) == "/some/path/brief.md"
+
+
+def test_list_runs(db):
+    run_id = db.create_run("seed A")
+    db.mark_phase_complete(run_id, 1)
+    db.mark_phase_complete(run_id, 2)
+    runs = db.list_runs()
+    assert len(runs) == 1
+    assert runs[0]["run_id"] == run_id
+    assert runs[0]["phases_done"] == {1, 2}
+
+
+def test_get_latest_incomplete_run(db):
+    r1 = db.create_run("seed A")
+    db.mark_phase_complete(r1, 1)
+    r2 = db.create_run("seed A")
+    db.mark_phase_complete(r2, 1)
+    db.mark_phase_complete(r2, 2)
+    db.mark_phase_complete(r2, 3)
+    db.mark_phase_complete(r2, 4)
+    # r2 is complete; r1 is not — latest incomplete should be r1
+    latest = db.get_latest_incomplete_run(seed="seed A")
+    assert latest == r1
+
+
+def test_get_latest_incomplete_returns_none_when_all_complete(db):
+    run_id = db.create_run("seed A")
+    for p in range(1, 5):
+        db.mark_phase_complete(run_id, p)
+    assert db.get_latest_incomplete_run(seed="seed A") is None

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -102,45 +101,76 @@ def _parse_scores(text: str, store: GraphStore) -> list[ChokepointScore]:
     return scores
 
 
-async def run_pipeline(seed: str, db_path: str = "data/graph.db") -> Path | None:
+async def run_pipeline(
+    seed: str,
+    db_path: str = "data/graph.db",
+    run_id: str | None = None,
+) -> Path | None:
     store = GraphStore(db_path)
     server = build_mcp_server(store)
 
-    print(f"[Phase 1] Expanding supply chain for: {seed}")
-    await _run_subagent(
-        "expander", EXPANDER,
-        f"Expand the supply chain for this seed trend: {seed}",
-        server,
-    )
-    nodes = store.get_nodes()
-    print(f"  → {len(nodes)} nodes discovered")
+    if run_id is None:
+        run_id = store.create_run(seed)
+        print(f"  Run ID: {run_id}")
+    else:
+        print(f"  Resuming run: {run_id}")
 
-    if not nodes:
-        print("  No nodes found. Check that WebSearch/WebFetch are available and the seed is specific.")
-        return None
+    # ── Phase 1: Expand ───────────────────────────────────────────────────────
+    if store.is_phase_complete(run_id, 1):
+        nodes = store.get_nodes()
+        print(f"[Phase 1] Skipping — already complete ({len(nodes)} nodes in graph)")
+    else:
+        print(f"[Phase 1] Expanding supply chain for: {seed}")
+        await _run_subagent(
+            "expander", EXPANDER,
+            f"Expand the supply chain for this seed trend: {seed}",
+            server,
+        )
+        nodes = store.get_nodes()
+        print(f"  → {len(nodes)} nodes discovered")
+        if not nodes:
+            print("  No nodes found. Check that WebSearch/WebFetch are available and the seed is specific.")
+            return None
+        store.mark_phase_complete(run_id, 1)
 
-    print("[Phase 2] Scoring nodes on chokepoint properties")
-    score_text = await _run_subagent(
-        "scorer", SCORER,
-        "Score all nodes in the graph on the five chokepoint properties. Output JSON.",
-        server,
-    )
-    scores = _parse_scores(score_text, store)
-    print(f"  → {len(scores)} nodes scored")
+    # ── Phase 2: Score ────────────────────────────────────────────────────────
+    if store.is_phase_complete(run_id, 2):
+        scores = store.get_scores()
+        print(f"[Phase 2] Skipping — already complete ({len(scores)} nodes scored)")
+    else:
+        print("[Phase 2] Scoring nodes on chokepoint properties")
+        score_text = await _run_subagent(
+            "scorer", SCORER,
+            "Score all nodes in the graph on the five chokepoint properties. Output JSON.",
+            server,
+        )
+        scores = _parse_scores(score_text, store)
+        print(f"  → {len(scores)} nodes scored")
+        if not scores:
+            print("  No scores found in output. Printing raw scorer output for debugging:")
+            print(score_text[:2000])
+            return None
+        store.mark_phase_complete(run_id, 2)
 
+    # ── Phase 3: Verify ───────────────────────────────────────────────────────
     top = store.get_top_candidates(n=5)
-    if not top:
-        print("  No scores found in output. Printing raw scorer output for debugging:")
-        print(score_text[:2000])
-        return None
+    if store.is_phase_complete(run_id, 3):
+        print(f"[Phase 3] Skipping — already complete ({len(top)} candidates verified)")
+    else:
+        print(f"[Phase 3] Verifying top {len(top)} candidates: {[t[0] for t in top]}")
+        top_summary = json.dumps([{"node_id": t[0], "composite_score": t[1]} for t in top])
+        await _run_subagent(
+            "verifier", VERIFIER,
+            f"Verify these top candidates from the graph: {top_summary}",
+            server,
+        )
+        store.mark_phase_complete(run_id, 3)
 
-    print(f"[Phase 3] Verifying top {len(top)} candidates: {[t[0] for t in top]}")
-    top_summary = json.dumps([{"node_id": t[0], "composite_score": t[1]} for t in top])
-    await _run_subagent(
-        "verifier", VERIFIER,
-        f"Verify these top candidates from the graph: {top_summary}",
-        server,
-    )
+    # ── Phase 4: Brief ────────────────────────────────────────────────────────
+    if store.is_phase_complete(run_id, 4):
+        existing = store.get_brief_path(run_id)
+        print(f"[Phase 4] Skipping — briefs already written to: {existing}")
+        return Path(existing) if existing else None
 
     print("[Phase 4] Generating investment briefs")
     brief_text = await _run_subagent(
@@ -148,17 +178,16 @@ async def run_pipeline(seed: str, db_path: str = "data/graph.db") -> Path | None
         "Generate investment briefs for all verified chokepoint candidates in the graph.",
         server,
     )
-
-    out_path = _write_brief(seed, brief_text, db_path)
+    out_path = _write_brief(run_id, seed, brief_text, db_path)
+    store.mark_phase_complete(run_id, 4, brief_path=str(out_path))
     print(f"  → {out_path}")
     return out_path
 
 
-def _write_brief(seed: str, brief_text: str, db_path: str) -> Path:
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+def _write_brief(run_id: str, seed: str, brief_text: str, db_path: str) -> Path:
     out_dir = Path(db_path).parent / "briefs"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{ts}.md"
-    header = f"# Chokepoint Briefs\n\n**Seed:** {seed}  \n**Generated:** {ts} UTC\n\n---\n\n"
+    out_path = out_dir / f"{run_id}.md"
+    header = f"# Chokepoint Briefs\n\n**Seed:** {seed}  \n**Run:** {run_id}\n\n---\n\n"
     out_path.write_text(header + brief_text, encoding="utf-8")
     return out_path
