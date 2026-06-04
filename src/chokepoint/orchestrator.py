@@ -4,11 +4,22 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    query,
+)
 
 from .agents import BRIEF, EXPANDER, SCORER, VERIFIER
 from .store import ChokepointScore, GraphStore, PropertyScore
 from .tools import build_mcp_server
+
+def _log(agent_name: str, msg: str) -> None:
+    print(f"  [{agent_name}] {msg}", flush=True)
+
 
 async def _run_subagent(
     agent_name: str,
@@ -28,11 +39,35 @@ async def _run_subagent(
             permission_mode="bypassPermissions",
         ),
     ):
-        if isinstance(message, ResultMessage):
+        if isinstance(message, AssistantMessage):
+            for block in message.content:
+                if isinstance(block, ToolUseBlock):
+                    # show tool name + first meaningful input field
+                    key_input = _summarise_tool_input(block.name, block.input)
+                    _log(agent_name, f"→ {block.name}({key_input})")
+                elif isinstance(block, TextBlock) and block.text.strip():
+                    # show first line of reasoning so user knows Claude is thinking
+                    first_line = block.text.strip().splitlines()[0][:120]
+                    _log(agent_name, first_line)
+        elif isinstance(message, ResultMessage):
             if message.is_error:
                 raise RuntimeError(f"[{agent_name}] phase failed: {message.result}")
             result = message.result or ""
     return result
+
+
+def _summarise_tool_input(_tool_name: str, inp: dict) -> str:
+    """Return a short human-readable summary of the most useful input field."""
+    priority = ["id", "ticker", "cik", "url", "from_id", "node_id", "query"]
+    for key in priority:
+        if key in inp:
+            val = str(inp[key])[:60]
+            return f"{key}={val!r}"
+    # fall back to first key
+    if inp:
+        k, v = next(iter(inp.items()))
+        return f"{k}={str(v)[:60]!r}"
+    return ""
 
 
 def _parse_scores(text: str, store: GraphStore) -> list[ChokepointScore]:
