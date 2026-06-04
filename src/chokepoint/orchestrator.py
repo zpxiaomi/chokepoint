@@ -31,11 +31,11 @@ async def _run_subagent(
     resume_session: str | None = None,
     on_session_id: Callable[[str], None] | None = None,
 ) -> str:
-    """Run a single pipeline phase by delegating to a named subagent.
+    """Run a pipeline phase directly using the agent's system prompt.
 
-    Captures the session_id from the SDK's init event and calls on_session_id
-    immediately (before the phase completes) so it's persisted even if killed
-    mid-phase. On resume, passes resume_session to continue from that context.
+    Uses system_prompt + allowed_tools from the AgentDefinition so the phase
+    runs without an outer wrapper agent that might intercept tool calls.
+    Captures session_id immediately on init for mid-phase resume support.
     Falls back to a fresh start if the session has expired.
     """
     if resume_session:
@@ -44,12 +44,12 @@ async def _run_subagent(
     result = ""
     try:
         async for message in query(
-            prompt=f"Use the {agent_name} agent to: {prompt}",
+            prompt=prompt,
             options=ClaudeAgentOptions(
+                system_prompt=agent_def.prompt,
                 tools=[],
-                allowed_tools=["Agent"],
+                allowed_tools=agent_def.tools or [],
                 mcp_servers={"chokepoint": server},
-                agents={agent_name: agent_def},
                 permission_mode="bypassPermissions",
                 resume=resume_session,
             ),
