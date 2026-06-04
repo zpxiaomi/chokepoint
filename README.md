@@ -6,6 +6,22 @@ A research tool that scans the AI/semiconductor supply chain, surfaces under-wat
 
 ---
 
+## Background & Inspiration
+
+This project is a direct attempt to systematize a methodology pioneered by an anonymous trader known as **Serenity**.
+
+Serenity started on Reddit's WallStreetBets posting high-conviction supply chain research, got banned after a detailed thesis on AXT Inc. ($AXTI), and moved to X — arriving just as the new AI cycle was taking off with NVIDIA as the poster child. His following grew from ~50K to 470K+. He describes himself as a former WSB trader, AI/semiconductor supply chain analyst, and former AI research scientist, with research cited by Reuters.
+
+His methodology is the **Chokepoint theory**: reverse-engineer entire AI supply chains, find the critical bottlenecks that nobody is watching, then construct asymmetric trades around them before institutional money rotates in.
+
+The core insight: **GPUs are the obvious first bottleneck — but once everybody knows about it, the edge is gone.** As GPU proliferation accelerates and data centers densify, real strain shifts to the next-order constraints: moving bits between servers, racks, and chips. That's where Serenity hunts — optical networking, advanced packaging, HBM memory, compound semiconductor materials, photonics. Names like $AXTI, $AAOI, $SIVE, Micron — suppliers that are highly vertically integrated, physically constrained, and almost invisible to the generalist investor.
+
+The asymmetric bet signal is **obscurity × criticality × demand linkage**: find something critical to the AI stack that almost nobody is covering yet, and you have pricing power before the crowd arrives.
+
+This tool attempts to automate that discovery process: given a demand-side seed trend, it traverses the supply chain downward, scores each supplier node on those same properties, verifies claims against primary sources, and produces a research brief. The agent approximates what a Serenity-style analyst does manually — your domain judgment remains the real edge.
+
+---
+
 ## What it does
 
 You give it a demand-side trend (e.g. *"inference clusters scaling → interconnect bandwidth strained"*). It:
@@ -85,10 +101,33 @@ Pass any free-text string to `--seed`. The JSON file is just for tracking the on
 
 ```
 uv run python -m chokepoint --seed "..." [--db data/graph.db]
+uv run python -m chokepoint --resume [RUN_ID]
+uv run python -m chokepoint --list-runs
 
-  --seed   Demand-side trend to start from (required)
-  --db     Path to graph store SQLite file (default: data/graph.db)
+  --seed        Demand-side trend to start from
+  --resume      Resume an interrupted run. Omit RUN_ID to resume the latest incomplete run.
+  --list-runs   Show all runs with their phase completion status
+  --db          Path to graph store SQLite file (default: data/graph.db)
 ```
+
+---
+
+## Resuming interrupted runs
+
+Long pipeline runs (30–60 min, depending on seed complexity) can be interrupted mid-way. The pipeline persists its state to `data/graph.db` after each completed phase, so you can resume exactly where it stopped.
+
+```bash
+# Resume the most recent incomplete run
+uv run python -m chokepoint --resume
+
+# Resume a specific run by ID
+uv run python -m chokepoint --resume 2026-06-04_134857_440438
+
+# See which runs are in progress and how far they got
+uv run python -m chokepoint --list-runs
+```
+
+How it works: each phase (Expander, Scorer, Verifier, Brief) is marked complete in the database once it finishes. On resume, completed phases are skipped and the pipeline picks up from the first incomplete phase. Stale SDK session IDs from a previous process are cleared on restart to prevent hangs — the phase reruns from its beginning, but already-written graph data is preserved.
 
 ---
 
@@ -161,6 +200,30 @@ Tests cover: citation enforcement, graph store operations, MCP server constructi
 1. Create `src/chokepoint/agents/<name>.py` with an `AgentDefinition`
 2. Export it from `agents/__init__.py`
 3. Call `_run_subagent(name, AGENT, prompt, server)` in `orchestrator.py`
+
+---
+
+## Example output
+
+Seed: *"inference clusters scaling → interconnect bandwidth strained"*
+
+The pipeline surfaces 18 supply chain nodes, scores all of them, verifies the top candidates against SEC filings, and produces a brief ordered by chokepoint strength. Below is the opening of a real run (`data/briefs/2026-06-04_134857_440438.md`):
+
+---
+
+> **Coherent Corp. (COHR)** — Tier-2/3 vertically integrated supplier: InP substrate → EML/DFB laser die → finished 800G/1.6T datacom transceiver. **Confidence: high.**
+>
+> Coherent spans the full optical stack from indium-phosphide substrate to laser die to transceiver, a depth rivals cannot easily replicate (vertical integration 5). Indium phosphide is a strategic compound-semiconductor substrate drawn from limited sources of supply and is a physical upstream bottleneck (concentration 5, capacity 5). EML/DFB laser dies are supplied by very few qualified InP vendors and are explicitly capacity-constrained.
+>
+> **Bear case:** Linear-drive pluggable optics (LPO) and co-packaged optics (CPO) could reduce DSP/laser content per port, and silicon-photonics designs modulate externally with fewer EML dies per module. Lumentum and several Asian vendors also make qualified InP lasers, so Coherent is not sole-source. InP wafer capacity is being expanded by multiple substrate makers, which could ease the bottleneck the thesis depends on.
+>
+> *Source: Coherent 10-K (SEC EDGAR)*
+
+---
+
+Subsequent entries cover LITE, TSM, MRVL, AVGO, NVDA, FN, APH — each with chain position, chokepoint rationale, demand linkage, mandatory disconfirming evidence, and primary source citations. Nodes that score too low as system integrators (Arista: composite 1.90) are explicitly screened out with a reason.
+
+**Cost:** one full pipeline run on the above seed cost approximately **€3.19** in Anthropic API usage (Claude Sonnet 4.6).
 
 ---
 
