@@ -1,0 +1,14 @@
+{
+  "seeds": [
+    {
+      "id": "interconnect-bandwidth",
+      "description": "Inference clusters are scaling → interconnect bandwidth strained",
+      "notes": "High-bandwidth optical interconnects between GPUs/accelerators; look for transceiver, laser, substrate suppliers"
+    },
+    {
+      "id": "hbm-memory",
+      "description": "AI accelerator demand → HBM memory supply constrained",
+      "notes": "HBM stacking requires advanced packaging; SK Hynix/Micron/Samsung; CoWoS substrates at TSMC"
+    }
+  ]
+}
