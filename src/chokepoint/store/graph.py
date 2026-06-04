@@ -206,6 +206,13 @@ class GraphStore:
             ).fetchone()
         return row["session_id"] if row else None
 
+    def clear_phase_session(self, run_id: str, phase: int) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM phase_sessions WHERE run_id=? AND phase=?",
+                (run_id, phase),
+            )
+
     def _get_seed(self, run_id: str) -> str:
         with self._conn() as conn:
             row = conn.execute(

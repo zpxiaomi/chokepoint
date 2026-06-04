@@ -145,6 +145,12 @@ async def run_pipeline(
         print(f"  Run ID: {run_id}")
     else:
         print(f"  Resuming run: {run_id}")
+        # Clear any stale sessions for incomplete phases. Session IDs are only
+        # safe to resume within the same process (in-process interruption).
+        # Across restarts the old session context is stale and causes hangs.
+        for phase in range(1, 5):
+            if not store.is_phase_complete(run_id, phase):
+                store.clear_phase_session(run_id, phase)
 
     def _session_saver(phase: int) -> Callable[[str], None]:
         return lambda sid: store.save_phase_session(run_id, phase, sid)
