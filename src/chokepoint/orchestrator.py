@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from collections.abc import Callable
+
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     ToolUseBlock,
     query,
@@ -25,34 +28,62 @@ async def _run_subagent(
     agent_def,
     prompt: str,
     server,
+    resume_session: str | None = None,
+    on_session_id: Callable[[str], None] | None = None,
 ) -> str:
-    """Run a single pipeline phase by delegating to a named subagent."""
+    """Run a single pipeline phase by delegating to a named subagent.
+
+    Captures the session_id from the SDK's init event and calls on_session_id
+    immediately (before the phase completes) so it's persisted even if killed
+    mid-phase. On resume, passes resume_session to continue from that context.
+    Falls back to a fresh start if the session has expired.
+    """
+    if resume_session:
+        _log(agent_name, f"↩ resuming session {resume_session[:16]}…")
+
     result = ""
-    async for message in query(
-        prompt=f"Use the {agent_name} agent to: {prompt}",
-        options=ClaudeAgentOptions(
-            tools=[],                    # strip default built-ins from outer context
-            allowed_tools=["Agent"],
-            mcp_servers={"chokepoint": server},
-            agents={agent_name: agent_def},
-            permission_mode="bypassPermissions",
-        ),
-    ):
-        if isinstance(message, AssistantMessage):
-            for block in message.content:
-                if isinstance(block, ToolUseBlock):
-                    # show tool name + first meaningful input field
-                    key_input = _summarise_tool_input(block.name, block.input)
-                    _log(agent_name, f"→ {block.name}({key_input})")
-                elif isinstance(block, TextBlock) and block.text.strip():
-                    # show first line of reasoning so user knows Claude is thinking
-                    first_line = block.text.strip().splitlines()[0][:120]
-                    _log(agent_name, first_line)
-        elif isinstance(message, ResultMessage):
-            if message.is_error:
-                raise RuntimeError(f"[{agent_name}] phase failed: {message.result}")
-            result = message.result or ""
+    try:
+        async for message in query(
+            prompt=f"Use the {agent_name} agent to: {prompt}",
+            options=ClaudeAgentOptions(
+                tools=[],
+                allowed_tools=["Agent"],
+                mcp_servers={"chokepoint": server},
+                agents={agent_name: agent_def},
+                permission_mode="bypassPermissions",
+                resume=resume_session,
+            ),
+        ):
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                sid = message.data.get("session_id")
+                if sid and on_session_id:
+                    on_session_id(sid)
+            elif isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, ToolUseBlock):
+                        key_input = _summarise_tool_input(block.name, block.input)
+                        _log(agent_name, f"→ {block.name}({key_input})")
+                    elif isinstance(block, TextBlock) and block.text.strip():
+                        first_line = block.text.strip().splitlines()[0][:120]
+                        _log(agent_name, first_line)
+            elif isinstance(message, ResultMessage):
+                if message.is_error:
+                    raise RuntimeError(f"[{agent_name}] phase failed: {message.result}")
+                result = message.result or ""
+    except Exception as e:
+        if resume_session and _is_session_error(e):
+            _log(agent_name, "Session expired — starting fresh")
+            return await _run_subagent(
+                agent_name, agent_def, prompt, server,
+                on_session_id=on_session_id,
+            )
+        raise
     return result
+
+
+def _is_session_error(e: Exception) -> bool:
+    msg = str(e).lower()
+    return any(k in msg for k in ("session", "not found", "expired", "invalid"))
 
 
 def _summarise_tool_input(_tool_name: str, inp: dict) -> str:
@@ -115,6 +146,9 @@ async def run_pipeline(
     else:
         print(f"  Resuming run: {run_id}")
 
+    def _session_saver(phase: int) -> Callable[[str], None]:
+        return lambda sid: store.save_phase_session(run_id, phase, sid)
+
     # ── Phase 1: Expand ───────────────────────────────────────────────────────
     if store.is_phase_complete(run_id, 1):
         nodes = store.get_nodes()
@@ -125,6 +159,8 @@ async def run_pipeline(
             "expander", EXPANDER,
             f"Expand the supply chain for this seed trend: {seed}",
             server,
+            resume_session=store.get_phase_session(run_id, 1),
+            on_session_id=_session_saver(1),
         )
         nodes = store.get_nodes()
         print(f"  → {len(nodes)} nodes discovered")
@@ -143,6 +179,8 @@ async def run_pipeline(
             "scorer", SCORER,
             "Score all nodes in the graph on the five chokepoint properties. Output JSON.",
             server,
+            resume_session=store.get_phase_session(run_id, 2),
+            on_session_id=_session_saver(2),
         )
         scores = _parse_scores(score_text, store)
         print(f"  → {len(scores)} nodes scored")
@@ -163,6 +201,8 @@ async def run_pipeline(
             "verifier", VERIFIER,
             f"Verify these top candidates from the graph: {top_summary}",
             server,
+            resume_session=store.get_phase_session(run_id, 3),
+            on_session_id=_session_saver(3),
         )
         store.mark_phase_complete(run_id, 3)
 
@@ -177,6 +217,8 @@ async def run_pipeline(
         "brief", BRIEF,
         "Generate investment briefs for all verified chokepoint candidates in the graph.",
         server,
+        resume_session=store.get_phase_session(run_id, 4),
+        on_session_id=_session_saver(4),
     )
     out_path = _write_brief(run_id, seed, brief_text, db_path)
     store.mark_phase_complete(run_id, 4, brief_path=str(out_path))

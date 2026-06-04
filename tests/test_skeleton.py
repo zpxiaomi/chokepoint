@@ -296,3 +296,32 @@ def test_get_latest_incomplete_returns_none_when_all_complete(db):
     for p in range(1, 5):
         db.mark_phase_complete(run_id, p)
     assert db.get_latest_incomplete_run(seed="seed A") is None
+
+
+# ── Session tracking ──────────────────────────────────────────────────────────
+
+def test_save_and_get_phase_session(db):
+    run_id = db.create_run("test seed")
+    db.save_phase_session(run_id, 1, "sess-abc-123")
+    assert db.get_phase_session(run_id, 1) == "sess-abc-123"
+
+
+def test_get_phase_session_returns_none_when_absent(db):
+    run_id = db.create_run("test seed")
+    assert db.get_phase_session(run_id, 1) is None
+
+
+def test_save_phase_session_overwrites(db):
+    run_id = db.create_run("test seed")
+    db.save_phase_session(run_id, 1, "old-session")
+    db.save_phase_session(run_id, 1, "new-session")
+    assert db.get_phase_session(run_id, 1) == "new-session"
+
+
+def test_session_stored_independently_per_phase(db):
+    run_id = db.create_run("test seed")
+    db.save_phase_session(run_id, 1, "sess-phase-1")
+    db.save_phase_session(run_id, 2, "sess-phase-2")
+    assert db.get_phase_session(run_id, 1) == "sess-phase-1"
+    assert db.get_phase_session(run_id, 2) == "sess-phase-2"
+    assert db.get_phase_session(run_id, 3) is None

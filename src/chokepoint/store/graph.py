@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS runs (
     brief_path  TEXT,
     PRIMARY KEY (run_id, phase)
 );
+
+CREATE TABLE IF NOT EXISTS phase_sessions (
+    run_id     TEXT NOT NULL,
+    phase      INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, phase)
+);
 """
 
 PHASE_NAMES = {1: "expand", 2: "score", 3: "verify", 4: "brief"}
@@ -180,6 +188,23 @@ class GraphStore:
             if run["phases_done"] != {1, 2, 3, 4}:
                 return run["run_id"]
         return None
+
+    # ── Session tracking ──────────────────────────────────────────────────────
+
+    def save_phase_session(self, run_id: str, phase: int, session_id: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO phase_sessions VALUES (?,?,?,?)",
+                (run_id, phase, session_id, _now()),
+            )
+
+    def get_phase_session(self, run_id: str, phase: int) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT session_id FROM phase_sessions WHERE run_id=? AND phase=?",
+                (run_id, phase),
+            ).fetchone()
+        return row["session_id"] if row else None
 
     def _get_seed(self, run_id: str) -> str:
         with self._conn() as conn:
